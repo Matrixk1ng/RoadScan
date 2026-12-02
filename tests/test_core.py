@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from roadscan import config
-from roadscan.condition import condition_index, rating
+from roadscan.condition import condition_index, rating, stretch_condition
 from roadscan.corruptions import CORRUPTIONS
 from roadscan.data import Detection, Sample, parse_voc, read_yolo, write_voc, write_yolo
 from roadscan.metrics import box_iou, evaluate, nms
@@ -112,3 +112,11 @@ def test_corruptions_keep_shape(name):
     for s in (1, 2, 3):
         out = CORRUPTIONS[name](img, s)
         assert out.shape == img.shape and out.dtype == np.uint8
+
+
+def test_stretch_condition_counts_each_damage_once():
+    road = 1000 * 300
+    assert stretch_condition([], road) == 100
+    one = stretch_condition([("D20", 200 * 150)], road)
+    six = stretch_condition([("D20", 200 * 150)] * 6, road)
+    assert 0 < six < one < 100 and rating(six) == "very poor"

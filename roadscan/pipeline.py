@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from . import config
-from .condition import condition_index, rating
+from .condition import condition_index, rating, stretch_condition
 from .tracking import IoUTracker
 
 
@@ -39,7 +39,7 @@ def available_detectors(verbose=True):
     return out
 
 
-def draw(bgr, dets, index=None, show_ids=False):
+def draw(bgr, dets, index=None, show_ids=False, index_label="condition"):
     img = bgr.copy()
     t = max(1, round(img.shape[1] / 500))
     for d in dets:
@@ -52,11 +52,38 @@ def draw(bgr, dets, index=None, show_ids=False):
         cv2.putText(img, label, (x1 + 2, y1 - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5 * t,
                     (255, 255, 255), t, cv2.LINE_AA)
     if index is not None:
-        txt = f"condition {index:.0f}/100 ({rating(index)})"
+        txt = f"{index_label} {index:.0f}/100 ({rating(index)})"
         cv2.rectangle(img, (0, 0), (int(330 * t * 0.9), 30 * t), (30, 30, 30), -1)
         cv2.putText(img, txt, (8, 21 * t), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * t, (255, 255, 255), t,
                     cv2.LINE_AA)
     return img
+
+
+def roi_box(shape, roi=config.DASHCAM_ROI):
+    h, w = shape[:2]
+    t, b, l, r = roi
+    return int(l * w), int(t * h), int(r * w), int(b * h)
+
+
+def detect_road_band(frame, detector, conf, roi=config.DASHCAM_ROI, imgsz=config.DASHCAM_IMGSZ):
+    """Run the detector on the road band only, then shift boxes back to frame coordinates.
+
+    Returns (detections, band_h, band_w) so the condition index is measured against the road.
+    """
+    from .data import Detection
+
+    x0, y0, x1, y1 = roi_box(frame.shape, roi)
+    old = getattr(detector, "imgsz", None)
+    if old is not None:
+        detector.imgsz = imgsz
+    try:
+        dets = detector.predict(frame[y0:y1, x0:x1], conf=conf)
+    finally:
+        if old is not None:
+            detector.imgsz = old
+    dets = [Detection((d.box[0] + x0, d.box[1] + y0, d.box[2] + x0, d.box[3] + y0), d.cls, d.score)
+            for d in dets]
+    return dets, y1 - y0, x1 - x0
 
 
 def analyze_image(bgr, detector, conf=0.25):
@@ -87,11 +114,13 @@ def to_browser_mp4(src, dst):
 
 
 def process_video(path, detector, out_dir, conf=0.25, stride=None, segment_s=2.0,
-                  max_seconds=0, progress=None):
+                  max_seconds=0, progress=None, dashcam=False):
     """Detect + track damage through a dashcam video.
 
     Writes to out_dir: annotated.mp4, damages.csv (one row per unique damage),
     segments.csv (condition per stretch of road), thumbs/<id>.jpg.
+    dashcam=True detects on the road band only (config.DASHCAM_ROI), for windshield
+    cameras whose frames are mostly sky and hood.
     Returns a summary dict.
     """
     out_dir = Path(out_dir)
@@ -105,6 +134,7 @@ def process_video(path, detector, out_dir, conf=0.25, stride=None, segment_s=2.0
     tracker = IoUTracker()
     raw = out_dir / "_raw.mp4"
     writer, frames, idx_log, times = None, {}, [], []
+    road_area = None
     i = k = 0
     while True:
         ok, frame = cap.read()
@@ -112,11 +142,21 @@ def process_video(path, detector, out_dir, conf=0.25, stride=None, segment_s=2.0
             break
         if i % stride == 0:
             t0 = time.perf_counter()
-            dets = tracker.update(detector.predict(frame, conf=conf), k)
+            if dashcam:
+                raw_dets, bh, bw = detect_road_band(frame, detector, conf)
+                dets = tracker.update(raw_dets, k)
+                ci = condition_index(dets, bh, bw, horizon=0.0)
+                road_area = bh * bw
+            else:
+                dets = tracker.update(detector.predict(frame, conf=conf), k)
+                ci = condition_index(dets, *frame.shape[:2])
+                road_area = frame.shape[0] * frame.shape[1] * 0.7  # same horizon as condition_index
             times.append(time.perf_counter() - t0)
-            ci = condition_index(dets, *frame.shape[:2])
             idx_log.append((i / fps, ci))
-            vis = draw(frame, dets, ci, show_ids=True)
+            vis = draw(frame, dets, ci, show_ids=True, index_label="this frame")
+            if dashcam:
+                x0, y0, x1, y1 = roi_box(frame.shape)
+                cv2.rectangle(vis, (x0, y0), (x1, y1), (200, 200, 200), max(1, frame.shape[1] // 800))
             if writer is None:
                 writer = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"mp4v"), fps / stride,
                                          (vis.shape[1], vis.shape[0]))
@@ -157,22 +197,27 @@ def process_video(path, detector, out_dir, conf=0.25, stride=None, segment_s=2.0
         w.writeheader()
         w.writerows(rows)
 
+    # condition per stretch: every confirmed damage seen on the stretch counts once
     segs = []
     if idx_log:
         end = idx_log[-1][0]
+        spans = [(t.first * stride / fps, t.last * stride / fps, config.CLASSES[t.cls],
+                  float((t.best_box[2] - t.best_box[0]) * (t.best_box[3] - t.best_box[1])))
+                 for t in tracker.confirmed()]
         for s in np.arange(0, end + 1e-6, segment_s):
-            vals = [ci for ts, ci in idx_log if s <= ts < s + segment_s]
-            if vals:
-                m = float(np.mean(vals))
-                segs.append({"start_s": round(float(s), 1), "end_s": round(float(s + segment_s), 1),
-                             "condition": round(m, 1), "rating": rating(m)})
+            e = s + segment_s
+            if not any(s <= ts < e for ts, _ in idx_log):
+                continue
+            m = stretch_condition([(c, a) for t0, t1, c, a in spans if t0 < e and t1 >= s], road_area)
+            segs.append({"start_s": round(float(s), 1), "end_s": round(float(e), 1),
+                         "condition": round(m, 1), "rating": rating(m)})
     with open(out_dir / "segments.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["start_s", "end_s", "condition", "rating"])
         w.writeheader()
         w.writerows(segs)
 
     counts = {config.NAMES[c]: sum(r["class"] == c for r in rows) for c in config.CLASSES}
-    overall = float(np.mean([c for _, c in idx_log])) if idx_log else 100.0
+    overall = float(np.mean([s["condition"] for s in segs])) if segs else 100.0
     return {"video": str(path), "frames_processed": k, "stride": stride,
             "ms_per_frame": 1e3 * float(np.mean(times)) if times else 0.0,
             "unique_damages": len(rows), "counts": counts, "condition": overall,

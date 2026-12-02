@@ -20,8 +20,20 @@ def damage_load(dets, img_h, img_w, horizon=0.3):
     return sum(config.SEVERITY[d.code] * math.sqrt(min(d.area / road, 1.0)) for d in dets)
 
 
-def condition_index(dets, img_h, img_w):
-    return 100.0 * math.exp(-LAMBDA * damage_load(dets, img_h, img_w))
+def condition_index(dets, img_h, img_w, horizon=0.3):
+    return 100.0 * math.exp(-LAMBDA * damage_load(dets, img_h, img_w, horizon))
+
+
+def stretch_condition(damages, road_area):
+    """Condition of one stretch of road from the unique damages seen on it.
+
+    damages: (class code, box area in px) per tracked damage, each counted once.
+    A video detector misses damage on many single frames, so averaging per-frame
+    scores makes a bad road look good; counting every damage the tracker confirmed
+    on the stretch does not.
+    """
+    load = sum(config.SEVERITY[c] * math.sqrt(min(a / road_area, 1.0)) for c, a in damages)
+    return 100.0 * math.exp(-LAMBDA * load)
 
 
 def rating(index):

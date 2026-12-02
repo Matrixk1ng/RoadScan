@@ -27,6 +27,8 @@ def main():
     ap.add_argument("source")
     ap.add_argument("--method", default="yolo", help="yolo | classic")
     ap.add_argument("--conf", type=float, default=0.25)
+    ap.add_argument("--dashcam", action="store_true",
+                    help="video only: detect on the road band (skip sky and hood)")
     ap.add_argument("--out", default=str(config.RESULTS_DIR / "predict"))
     args = ap.parse_args()
 
@@ -34,7 +36,7 @@ def main():
     src, out = Path(args.source), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     if src.suffix.lower() in VIDEO_EXTS:
-        r = process_video(src, det, out / src.stem, conf=args.conf)
+        r = process_video(src, det, out / src.stem, conf=args.conf, dashcam=args.dashcam)
         print(f"{r['unique_damages']} unique damages {r['counts']}")
         print(f"road condition {r['condition']:.0f}/100 ({r['rating']}), "
               f"{r['ms_per_frame']:.0f} ms/frame -> {r['out_dir']}")

@@ -49,7 +49,7 @@ def run_photo(img_rgb, method, conf):
     return outs[0], outs[1], "  \n".join(notes), rows
 
 
-def run_video(path, method, conf, max_seconds, progress=None):
+def run_video(path, method, conf, max_seconds, progress=None, dashcam=True):
     if not path:
         return None, "Upload a dashcam video first.", [], [], None, None
     if method not in DETS:
@@ -57,7 +57,8 @@ def run_video(path, method, conf, max_seconds, progress=None):
     out = Path(tempfile.mkdtemp(prefix="roadscan_"))
     t0 = time.time()
     cb = (lambda f: progress(f, desc="scanning road")) if progress is not None else None
-    r = process_video(path, DETS[method], out, conf=conf, max_seconds=max_seconds, progress=cb)
+    r = process_video(path, DETS[method], out, conf=conf, max_seconds=max_seconds, progress=cb,
+                      dashcam=dashcam)
     counts = ", ".join(f"{v} {k}" for k, v in r["counts"].items() if v) or "none"
     md = (f"**{r['unique_damages']} unique damages** ({counts})  \n"
           f"Overall condition **{r['condition']:.0f}/100 ({r['rating']})**  \n"
@@ -122,6 +123,7 @@ def build():
                                   label="Method")
                     vc = gr.Slider(0.05, 0.9, 0.3, step=0.05, label="Confidence threshold")
                     vs = gr.Slider(5, 120, 30, step=5, label="Max seconds to analyse")
+                    vd = gr.Checkbox(True, label="Windshield dashcam: scan only the road band (skip sky and hood)")
                     vgo = gr.Button("Scan video", variant="primary")
                 with gr.Column(scale=2):
                     vout = gr.Video(label="Annotated video")
@@ -133,10 +135,10 @@ def build():
                     vgal = gr.Gallery(label="Damage thumbnails", columns=4, height=240)
                     vcsv = gr.File(label="Repair report (CSV)")
 
-            def _video(path, method, conf, secs, progress=gr.Progress()):
-                return run_video(path, method, conf, secs, progress)
+            def _video(path, method, conf, secs, dashcam, progress=gr.Progress()):
+                return run_video(path, method, conf, secs, progress, dashcam)
 
-            vgo.click(_video, [vid, vm, vc, vs], [vout, vmd, vtbl, vseg, vgal, vcsv])
+            vgo.click(_video, [vid, vm, vc, vs, vd], [vout, vmd, vtbl, vseg, vgal, vcsv])
         with gr.Tab("How it works"):
             gr.Markdown(HOW)
     return demo

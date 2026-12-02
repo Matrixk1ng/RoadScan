@@ -22,6 +22,12 @@ NAMES = {"D00": "longitudinal crack", "D10": "transverse crack",
 # BGR colors for drawing
 COLORS = {"D00": (255, 170, 40), "D10": (60, 200, 255), "D20": (200, 80, 255), "D40": (40, 40, 240)}
 # How bad each damage type is for the condition index (pothole worst)
+# Windshield dashcams (e.g. a 16:9 2560x1440 clip) show sky on top and the car's hood at the
+# bottom, so the road is a thin band. RDD2022 photos are mostly road. In dashcam mode we cut
+# this band out (top, bottom, left, right as fractions of the frame) and run YOLO at a larger
+# size so cracks are big enough for the model to see.
+DASHCAM_ROI = (0.40, 0.64, 0.10, 0.90)
+DASHCAM_IMGSZ = 1280
 SEVERITY = {"D00": 0.3, "D10": 0.4, "D20": 0.7, "D40": 1.0}
 
 COUNTRIES = ["Japan", "India", "Czech", "Norway", "United_States", "China_MotorBike", "China_Drone"]
